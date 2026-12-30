@@ -1,9 +1,8 @@
 # CW.Plugin.Tasks
 
 ComEx-Worker plugin that delivers task types through the documented runtime
-API. It owns `comex.worker.healthcheck`, which reports bounded, secret-free
-worker health facts, and `comex.sql.query`, which runs bounded inline read
-queries through the worker's policy-aware SQL service.
+API. It owns `comex.worker.healthcheck`, `comex.sql.query`,
+`comex.sql.extract` and `comex.sql.procedure`.
 
 ## Install
 
@@ -34,11 +33,36 @@ Output: `request_id`, `correlation_id`, `resource_id`, `mode` (`template` or
 `restricted`), `template_id`, `template_version`, `procedure` (always null),
 `columns`, `rows`, `row_count`, `duration_ms`.
 
-The plugin forwards the query to `runtime.sql.query`, so the worker enforces its
-SQL policy, registered template validation, resource authorization, worker
-limits and inline result rules. Policy denials surface as `PluginError` with the
-worker error code (`E_SQL_POLICY`, `E_AUTHORIZATION`, `E_VALIDATION`,
-`E_RESOURCE_LIMIT`, and so on).
+### `comex.sql.extract`
+
+Preserves the `comex.sql.extract` request contract: the shared request labels
+and SQL source fields, plus `output_format` (`jsonl`/`csv`/`parquet`),
+`compression`, `destination_id`, `expires_in_seconds`, `watermark` and
+`limits`.
+
+Output: the stored artifact manifest (`artifact_id`, `artifact_ref`,
+`destination_id`, `format`, `compression`, `row_count`, `size_bytes`, `sha256`,
+`schema`, `extracted_at`, `processing_duration_ms`, `expires_at`, `resource_id`,
+`request_id`, `template_id`, `template_version`, `procedure`, `mode`,
+`watermark`, `source_artifacts`, `operation`, `transform_operations`). The
+artifact ID is deterministic from the task type and idempotency key.
+
+### `comex.sql.procedure`
+
+Preserves the `comex.sql.procedure` request contract: shared request labels,
+`resource_id`, `procedure`, `arguments`, optional `destination_id`,
+`output_format`, `compression`, `expires_in_seconds` and `limits`. Only
+procedures listed by the worker's SQL policy run.
+
+Without `destination_id` the output is the inline result (`request_id`,
+`correlation_id`, `resource_id`, `mode`, `template_id`, `template_version`,
+`procedure`, `columns`, `rows`, `row_count`, `duration_ms`). With a
+`destination_id` the output is the stored artifact manifest.
+
+All task types use `runtime.sql` so the worker enforces its SQL policy,
+registered template validation, resource authorization, limits, destination
+authorization, format/compression validation, artifact cleanup and idempotency.
+Policy denials surface as `PluginError` with the worker error code.
 
 All values come from the documented `comex_worker.plugin_api` runtime API; the
 plugin imports no private worker modules and never reads worker state directly.

@@ -16,7 +16,12 @@ HEALTH_FACTS = {
     "host_id": "host-0123456789abcdef",
     "version": "0.5.0",
     "status": "BUSY",
-    "task_types": ["comex.worker.healthcheck", "comex.sql.query"],
+    "task_types": [
+        "comex.worker.healthcheck",
+        "comex.sql.query",
+        "comex.sql.extract",
+        "comex.sql.procedure",
+    ],
     "concurrency": 1,
     "resources": ["demo-sales"],
     "conductor_connected": True,
@@ -33,6 +38,31 @@ SQL_RESULT = {
     "duration_ms": 1.25,
 }
 
+MANIFEST = {
+    "artifact_id": "art_0123456789abcdef01234567",
+    "artifact_ref": "comex-artifact://local-artifacts/demo-sales/art.x.jsonl.gz",
+    "destination_id": "local-artifacts",
+    "format": "jsonl",
+    "compression": "gzip",
+    "row_count": 1,
+    "size_bytes": 42,
+    "sha256": "a" * 64,
+    "schema": {"columns": SQL_RESULT["columns"]},
+    "extracted_at": "2026-12-30T00:00:00Z",
+    "processing_duration_ms": 1.5,
+    "expires_at": "2026-12-31T00:00:00Z",
+    "resource_id": "demo-sales",
+    "request_id": "req-1",
+    "template_id": "demo_sales_extract",
+    "template_version": 1,
+    "procedure": None,
+    "mode": "template",
+    "watermark": None,
+    "source_artifacts": [],
+    "operation": "extract",
+    "transform_operations": [],
+}
+
 
 class _Health:
     def facts(self) -> dict[str, Any]:
@@ -46,16 +76,35 @@ class _Result:
 
 class _Context:
     correlation_id: str | None = "corr-context"
+    idempotency_key: str = "idem-context"
 
 
 class _Sql:
-    def __init__(self, result: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        result: dict[str, Any] | None = None,
+        *,
+        extract: dict[str, Any] | None = None,
+        procedure: dict[str, Any] | None = None,
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.result = dict(SQL_RESULT if result is None else result)
+        self.extract_result = dict(MANIFEST if extract is None else extract)
+        self.procedure_result = dict(SQL_RESULT if procedure is None else procedure)
+        self.extract_calls: list[dict[str, Any]] = []
+        self.procedure_calls: list[dict[str, Any]] = []
 
     async def query(self, resource_id: str, **kwargs: Any) -> dict[str, Any]:
         self.calls.append({"resource_id": resource_id, **kwargs})
         return dict(self.result)
+
+    async def extract(self, **kwargs: Any) -> dict[str, Any]:
+        self.extract_calls.append(kwargs)
+        return dict(self.extract_result)
+
+    async def procedure(self, **kwargs: Any) -> dict[str, Any]:
+        self.procedure_calls.append(kwargs)
+        return dict(self.procedure_result)
 
 
 class _Runtime:
@@ -71,9 +120,16 @@ def test_manifest_declares_healthcheck_and_sql_query() -> None:
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["id"] == "cw.plugin.tasks"
     assert manifest["repo"] == "ComEx-dev/CW.Plugin.Tasks"
-    assert manifest["task_types"] == ["comex.worker.healthcheck", "comex.sql.query"]
+    assert manifest["task_types"] == [
+        "comex.worker.healthcheck",
+        "comex.sql.query",
+        "comex.sql.extract",
+        "comex.sql.procedure",
+    ]
     assert manifest["entry_point"] == "tasks.py"
     assert "resource_id: str" in manifest["inputs"]
+    assert "destination_id: str | None" in manifest["inputs"]
+    assert "artifact_id: str" in manifest["outputs"]
     assert "rows: list[list]" in manifest["outputs"]
 
 
@@ -204,3 +260,141 @@ def test_entry_point_imports_only_documented_api() -> None:
         "conductor.client.worker.worker_task",
         "comex_worker.plugin_api",
     }
+
+
+def test_sql_extract_forwards_contract_and_returns_manifest(monkeypatch: Any) -> None:
+    sql = _Sql()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    output = asyncio.run(
+        tasks.sql_extract(
+            "req-1",
+            idempotency_key="idem-1",
+            requester="ops/dl",
+            resource_id="demo-sales",
+            template_id="demo_sales_extract",
+            template_version=1,
+            parameters={"territory": None},
+            output_format="jsonl",
+            compression="gzip",
+            destination_id="local-artifacts",
+            expires_in_seconds=3600,
+            watermark={"since": "2026-01-01T00:00:00Z"},
+            limits={"max_rows": 20},
+        )
+    )
+    assert sql.extract_calls == [
+        {
+            "task_type": "comex.sql.extract",
+            "idempotency_key": "idem-context",
+            "request_id": "req-1",
+            "resource_id": "demo-sales",
+            "destination_id": "local-artifacts",
+            "template_id": "demo_sales_extract",
+            "template_version": 1,
+            "parameters": {"territory": None},
+            "sql": None,
+            "output_format": "jsonl",
+            "compression": "gzip",
+            "expires_in_seconds": 3600,
+            "watermark": {"since": "2026-01-01T00:00:00Z"},
+            "limits": {"max_rows": 20},
+        }
+    ]
+    assert output == MANIFEST
+
+
+def test_sql_procedure_inline_forwards_and_adds_context(monkeypatch: Any) -> None:
+    inline = {
+        **SQL_RESULT,
+        "mode": "procedure",
+        "template_id": None,
+        "template_version": None,
+        "procedure": "dbo.demo_proc",
+    }
+    sql = _Sql(procedure=inline)
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    output = asyncio.run(
+        tasks.sql_procedure(
+            "req-2",
+            correlation_id="corr-req",
+            resource_id="demo-sales",
+            procedure="dbo.demo_proc",
+            arguments={"id": 1},
+        )
+    )
+    assert sql.procedure_calls == [
+        {
+            "task_type": "comex.sql.procedure",
+            "idempotency_key": "idem-context",
+            "request_id": "req-2",
+            "resource_id": "demo-sales",
+            "procedure": "dbo.demo_proc",
+            "arguments": {"id": 1},
+            "destination_id": None,
+            "output_format": "json",
+            "compression": "none",
+            "expires_in_seconds": None,
+            "limits": None,
+        }
+    ]
+    assert output == {
+        "request_id": "req-2",
+        "correlation_id": "corr-req",
+        "resource_id": "demo-sales",
+        "mode": "procedure",
+        "template_id": None,
+        "template_version": None,
+        "procedure": "dbo.demo_proc",
+        "columns": SQL_RESULT["columns"],
+        "rows": SQL_RESULT["rows"],
+        "row_count": 1,
+        "duration_ms": 1.25,
+    }
+
+
+def test_sql_procedure_artifact_returns_manifest(monkeypatch: Any) -> None:
+    manifest = {
+        **MANIFEST,
+        "mode": "procedure",
+        "template_id": None,
+        "template_version": None,
+        "procedure": "dbo.demo_proc",
+    }
+    sql = _Sql(procedure=manifest)
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    output = asyncio.run(
+        tasks.sql_procedure(
+            "req-3",
+            resource_id="demo-sales",
+            procedure="dbo.demo_proc",
+            destination_id="local-artifacts",
+            output_format="jsonl",
+            compression="gzip",
+            expires_in_seconds=3600,
+            limits={"max_rows": 20},
+        )
+    )
+    assert sql.procedure_calls[0]["destination_id"] == "local-artifacts"
+    assert sql.procedure_calls[0]["output_format"] == "jsonl"
+    assert output == manifest
+
+
+def test_sql_extract_and_procedure_validate_labels(monkeypatch: Any) -> None:
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime())
+    cases = [
+        lambda: tasks.sql_extract("", resource_id="demo-sales", destination_id="local-artifacts"),
+        lambda: tasks.sql_extract("req-1", resource_id="", destination_id="local-artifacts"),
+        lambda: tasks.sql_extract(
+            "req-1", correlation_id="bad value", resource_id="demo-sales",
+            destination_id="local-artifacts",
+        ),
+        lambda: tasks.sql_procedure("", resource_id="demo-sales", procedure="dbo.demo_proc"),
+        lambda: tasks.sql_procedure("req-1", resource_id="", procedure="dbo.demo_proc"),
+        lambda: tasks.sql_procedure(
+            "req-1", requester="bad value", resource_id="demo-sales", procedure="dbo.demo_proc"
+        ),
+    ]
+    for call in cases:
+        with pytest.raises(PluginError) as excinfo:
+            asyncio.run(call())
+        assert excinfo.value.code == "INVALID_INPUT"

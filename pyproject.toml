@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
   "conductor-python==2.1.0",
-  "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ea7aa6e97a0edacfccd3b58fd35e047a6139ba80",
+  "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@a6d07f9bc98be1fee4c1ad9f75a86b1186d10d23",
 ]
 
 [project.optional-dependencies]

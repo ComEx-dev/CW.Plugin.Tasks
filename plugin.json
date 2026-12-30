@@ -3,7 +3,9 @@
   "repo": "ComEx-dev/CW.Plugin.Tasks",
   "task_types": [
     "comex.worker.healthcheck",
-    "comex.sql.query"
+    "comex.sql.query",
+    "comex.sql.extract",
+    "comex.sql.procedure"
   ],
   "entry_point": "tasks.py",
   "version": "0.1.0",
@@ -18,6 +20,12 @@
     "parameters: dict",
     "sql: str | None",
     "output_format: str",
+    "compression: str",
+    "destination_id: str | None",
+    "expires_in_seconds: int | None",
+    "watermark: dict",
+    "procedure: str",
+    "arguments: dict",
     "limits: dict"
   ],
   "outputs": [
@@ -31,10 +39,25 @@
     "columns: list[dict]",
     "rows: list[list]",
     "row_count: int",
-    "duration_ms: float"
+    "duration_ms: float",
+    "artifact_id: str",
+    "artifact_ref: str",
+    "destination_id: str",
+    "format: str",
+    "compression: str",
+    "size_bytes: int",
+    "sha256: str",
+    "schema: dict",
+    "extracted_at: str",
+    "processing_duration_ms: float",
+    "expires_at: str",
+    "watermark: dict | None",
+    "source_artifacts: list[str]",
+    "operation: str",
+    "transform_operations: list[str]"
   ],
   "dependencies": [
     "conductor-python==2.1.0",
-    "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ea7aa6e97a0edacfccd3b58fd35e047a6139ba80"
+    "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@a6d07f9bc98be1fee4c1ad9f75a86b1186d10d23"
   ]
 }

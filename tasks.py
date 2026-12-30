@@ -18,6 +18,15 @@ def _optional_label(value: Any, pattern: re.Pattern[str], name: str) -> str | No
         raise PluginError("INVALID_INPUT", f"{name} has unsupported characters")
     return value
 
+def _validate_request_labels(
+    request_id: Any, correlation_id: Any, idempotency_key: Any, requester: Any
+) -> None:
+    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+        raise PluginError("INVALID_INPUT", "request_id has unsupported characters")
+    _optional_label(correlation_id, _REQUEST_ID_RE, "correlation_id")
+    _optional_label(idempotency_key, _REQUEST_ID_RE, "idempotency_key")
+    _optional_label(requester, _REQUESTER_RE, "requester")
+
 
 @worker_task(task_definition_name="comex.worker.healthcheck", register_task_def=True)
 def worker_healthcheck(request_id: str) -> dict:
@@ -41,11 +50,7 @@ async def sql_query(
     output_format: str = "json",
     limits: dict[str, Any] | None = None,
 ) -> dict:
-    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
-        raise PluginError("INVALID_INPUT", "request_id has unsupported characters")
-    _optional_label(correlation_id, _REQUEST_ID_RE, "correlation_id")
-    _optional_label(idempotency_key, _REQUEST_ID_RE, "idempotency_key")
-    _optional_label(requester, _REQUESTER_RE, "requester")
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
     if not isinstance(resource_id, str) or not resource_id:
         raise PluginError("INVALID_INPUT", "resource_id is required")
     if output_format != "json":
@@ -68,6 +73,96 @@ async def sql_query(
             "template_id": result["template_id"],
             "template_version": result["template_version"],
             "procedure": None,
+            "columns": result["columns"],
+            "rows": result["rows"],
+            "row_count": result["row_count"],
+            "duration_ms": result["duration_ms"],
+        }
+    )
+
+@worker_task(task_definition_name="comex.sql.extract", register_task_def=True)
+async def sql_extract(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    resource_id: str = "",
+    template_id: str | None = None,
+    template_version: int | None = None,
+    parameters: dict[str, Any] | None = None,
+    sql: str | None = None,
+    output_format: str = "parquet",
+    compression: str = "none",
+    destination_id: str = "",
+    expires_in_seconds: int | None = None,
+    watermark: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
+    if not isinstance(resource_id, str) or not resource_id:
+        raise PluginError("INVALID_INPUT", "resource_id is required")
+    runtime = get_runtime()
+    manifest = await runtime.sql.extract(
+        task_type="comex.sql.extract",
+        idempotency_key=runtime.context.idempotency_key,
+        request_id=request_id,
+        resource_id=resource_id,
+        destination_id=destination_id,
+        template_id=template_id,
+        template_version=template_version,
+        parameters=parameters,
+        sql=sql,
+        output_format=output_format,
+        compression=compression,
+        expires_in_seconds=expires_in_seconds,
+        watermark=watermark,
+        limits=limits,
+    )
+    return runtime.result.report(manifest)
+
+@worker_task(task_definition_name="comex.sql.procedure", register_task_def=True)
+async def sql_procedure(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    resource_id: str = "",
+    procedure: str = "",
+    arguments: dict[str, Any] | None = None,
+    destination_id: str | None = None,
+    output_format: str = "json",
+    compression: str = "none",
+    expires_in_seconds: int | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
+    if not isinstance(resource_id, str) or not resource_id:
+        raise PluginError("INVALID_INPUT", "resource_id is required")
+    runtime = get_runtime()
+    result = await runtime.sql.procedure(
+        task_type="comex.sql.procedure",
+        idempotency_key=runtime.context.idempotency_key,
+        request_id=request_id,
+        resource_id=resource_id,
+        procedure=procedure,
+        arguments=arguments,
+        destination_id=destination_id,
+        output_format=output_format,
+        compression=compression,
+        expires_in_seconds=expires_in_seconds,
+        limits=limits,
+    )
+    if destination_id is not None:
+        return runtime.result.report(result)
+    return runtime.result.report(
+        {
+            "request_id": request_id,
+            "correlation_id": correlation_id or runtime.context.correlation_id,
+            "resource_id": result["resource_id"],
+            "mode": "procedure",
+            "template_id": None,
+            "template_version": None,
+            "procedure": result["procedure"],
             "columns": result["columns"],
             "rows": result["rows"],
             "row_count": result["row_count"],
