@@ -169,3 +169,110 @@ async def sql_procedure(
             "duration_ms": result["duration_ms"],
         }
     )
+
+_RESOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
+
+def _required_resource_id(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise PluginError("INVALID_INPUT", "resource_id is required")
+    if not _RESOURCE_ID_RE.fullmatch(value):
+        raise PluginError("INVALID_INPUT", "resource_id is invalid")
+    return value
+
+async def _mutate(
+    operation: str,
+    request_id: str,
+    correlation_id: str | None,
+    idempotency_key: str | None,
+    requester: str | None,
+    resource_id: str,
+    table: str,
+    key: Any,
+    values: Any,
+    limits: Any,
+) -> dict:
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
+    _required_resource_id(resource_id)
+    runtime = get_runtime()
+    result = await runtime.sql.mutate(
+        operation=operation,
+        resource_id=resource_id,
+        table=table,
+        key=key,
+        values=values,
+        limits=limits,
+    )
+    return runtime.result.report(
+        {
+            "request_id": request_id,
+            "correlation_id": correlation_id or runtime.context.correlation_id,
+            "resource_id": result["resource_id"],
+            "operation": result["operation"],
+            "table": result["table"],
+            "affected_rows": result["affected_rows"],
+            "duration_ms": result["duration_ms"],
+        }
+    )
+
+@worker_task(task_definition_name="comex.sql.update", register_task_def=True)
+async def sql_update(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    resource_id: str = "",
+    table: str = "",
+    key: dict[str, Any] | None = None,
+    values: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    return await _mutate(
+        "update", request_id, correlation_id, idempotency_key, requester, resource_id, table, key, values, limits
+    )
+
+@worker_task(task_definition_name="comex.sql.upsert", register_task_def=True)
+async def sql_upsert(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    resource_id: str = "",
+    table: str = "",
+    key: dict[str, Any] | None = None,
+    values: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    return await _mutate(
+        "upsert", request_id, correlation_id, idempotency_key, requester, resource_id, table, key, values, limits
+    )
+
+@worker_task(task_definition_name="comex.sql.delete", register_task_def=True)
+async def sql_delete(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    resource_id: str = "",
+    table: str = "",
+    key: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    return await _mutate(
+        "delete", request_id, correlation_id, idempotency_key, requester, resource_id, table, key, None, limits
+    )
+
+@worker_task(task_definition_name="comex.sql.healthcheck", register_task_def=True)
+async def sql_healthcheck(request_id: str, resource_id: str = "") -> dict:
+    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+        raise PluginError("INVALID_INPUT", "request_id has unsupported characters")
+    _required_resource_id(resource_id)
+    runtime = get_runtime()
+    result = await runtime.sql.healthcheck(resource_id)
+    return runtime.result.report(
+        {
+            "request_id": request_id,
+            "resource_id": result["resource_id"],
+            "sql_ok": result["sql_ok"],
+            "latency_ms": result["latency_ms"],
+        }
+    )

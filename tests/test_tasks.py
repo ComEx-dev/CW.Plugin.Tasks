@@ -21,6 +21,10 @@ HEALTH_FACTS = {
         "comex.sql.query",
         "comex.sql.extract",
         "comex.sql.procedure",
+        "comex.sql.update",
+        "comex.sql.upsert",
+        "comex.sql.delete",
+        "comex.sql.healthcheck",
     ],
     "concurrency": 1,
     "resources": ["demo-sales"],
@@ -86,6 +90,8 @@ class _Sql:
         *,
         extract: dict[str, Any] | None = None,
         procedure: dict[str, Any] | None = None,
+        mutate: dict[str, Any] | None = None,
+        healthcheck: dict[str, Any] | None = None,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.result = dict(SQL_RESULT if result is None else result)
@@ -93,6 +99,24 @@ class _Sql:
         self.procedure_result = dict(SQL_RESULT if procedure is None else procedure)
         self.extract_calls: list[dict[str, Any]] = []
         self.procedure_calls: list[dict[str, Any]] = []
+        self.mutate_result = dict(
+            {
+                "resource_id": "demo-sales",
+                "operation": "update",
+                "table": "dbo.demo_sales",
+                "affected_rows": 1,
+                "duration_ms": 0.5,
+            }
+            if mutate is None
+            else mutate
+        )
+        self.healthcheck_result = dict(
+            {"resource_id": "demo-sales", "sql_ok": True, "latency_ms": 1.25}
+            if healthcheck is None
+            else healthcheck
+        )
+        self.mutate_calls: list[dict[str, Any]] = []
+        self.healthcheck_calls: list[str] = []
 
     async def query(self, resource_id: str, **kwargs: Any) -> dict[str, Any]:
         self.calls.append({"resource_id": resource_id, **kwargs})
@@ -105,6 +129,14 @@ class _Sql:
     async def procedure(self, **kwargs: Any) -> dict[str, Any]:
         self.procedure_calls.append(kwargs)
         return dict(self.procedure_result)
+
+    async def mutate(self, **kwargs: Any) -> dict[str, Any]:
+        self.mutate_calls.append(kwargs)
+        return dict(self.mutate_result)
+
+    async def healthcheck(self, resource_id: str) -> dict[str, Any]:
+        self.healthcheck_calls.append(resource_id)
+        return dict(self.healthcheck_result)
 
 
 class _Runtime:
@@ -125,11 +157,17 @@ def test_manifest_declares_healthcheck_and_sql_query() -> None:
         "comex.sql.query",
         "comex.sql.extract",
         "comex.sql.procedure",
+        "comex.sql.update",
+        "comex.sql.upsert",
+        "comex.sql.delete",
+        "comex.sql.healthcheck",
     ]
     assert manifest["entry_point"] == "tasks.py"
     assert "resource_id: str" in manifest["inputs"]
     assert "destination_id: str | None" in manifest["inputs"]
     assert "artifact_id: str" in manifest["outputs"]
+    assert "affected_rows: int" in manifest["outputs"]
+    assert "sql_ok: bool" in manifest["outputs"]
     assert "rows: list[list]" in manifest["outputs"]
 
 
@@ -398,3 +436,138 @@ def test_sql_extract_and_procedure_validate_labels(monkeypatch: Any) -> None:
         with pytest.raises(PluginError) as excinfo:
             asyncio.run(call())
         assert excinfo.value.code == "INVALID_INPUT"
+
+
+def test_sql_mutations_forward_contract_and_report_operation(monkeypatch: Any) -> None:
+    sql = _Sql()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    output = asyncio.run(
+        tasks.sql_update(
+            "req-1",
+            correlation_id="corr-req",
+            idempotency_key="idem-1",
+            requester="ops/dl",
+            resource_id="demo-sales",
+            table="dbo.demo_sales",
+            key={"sale_id": 7},
+            values={"territory": "north"},
+            limits={"timeout_seconds": 30},
+        )
+    )
+    assert sql.mutate_calls == [
+        {
+            "operation": "update",
+            "resource_id": "demo-sales",
+            "table": "dbo.demo_sales",
+            "key": {"sale_id": 7},
+            "values": {"territory": "north"},
+            "limits": {"timeout_seconds": 30},
+        }
+    ]
+    assert output == {
+        "request_id": "req-1",
+        "correlation_id": "corr-req",
+        "resource_id": "demo-sales",
+        "operation": "update",
+        "table": "dbo.demo_sales",
+        "affected_rows": 1,
+        "duration_ms": 0.5,
+    }
+    sql.mutate_result = {
+        **sql.mutate_result,
+        "operation": "upsert",
+    }
+    upsert = asyncio.run(
+        tasks.sql_upsert(
+            "req-2",
+            resource_id="demo-sales",
+            table="dbo.demo_sales",
+            key={"sale_id": 7},
+            values={"territory": "north"},
+        )
+    )
+    assert sql.mutate_calls[-1]["operation"] == "upsert"
+    assert upsert["operation"] == "upsert"
+    assert upsert["correlation_id"] == "corr-context"
+    sql.mutate_result = {
+        **sql.mutate_result,
+        "operation": "delete",
+    }
+    deleted = asyncio.run(
+        tasks.sql_delete(
+            "req-3",
+            resource_id="demo-sales",
+            table="dbo.demo_sales",
+            key={"sale_id": 7},
+        )
+    )
+    assert sql.mutate_calls[-1] == {
+        "operation": "delete",
+        "resource_id": "demo-sales",
+        "table": "dbo.demo_sales",
+        "key": {"sale_id": 7},
+        "values": None,
+        "limits": None,
+    }
+    assert deleted["operation"] == "delete"
+
+
+def test_sql_healthcheck_reports_probe_result(monkeypatch: Any) -> None:
+    sql = _Sql()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    assert asyncio.run(tasks.sql_healthcheck("req-1", resource_id="demo-sales")) == {
+        "request_id": "req-1",
+        "resource_id": "demo-sales",
+        "sql_ok": True,
+        "latency_ms": 1.25,
+    }
+    assert sql.healthcheck_calls == ["demo-sales"]
+
+
+def test_mutation_and_healthcheck_validation_and_error_propagation(
+    monkeypatch: Any,
+) -> None:
+    sql = _Sql()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(sql))
+    cases = [
+        lambda: tasks.sql_update("", resource_id="demo-sales", table="dbo.demo_sales"),
+        lambda: tasks.sql_update("bad id", resource_id="demo-sales", table="dbo.demo_sales"),
+        lambda: tasks.sql_update("req-1", resource_id="", table="dbo.demo_sales"),
+        lambda: tasks.sql_update("req-1", resource_id="BAD", table="dbo.demo_sales"),
+    ]
+    for call in cases:
+        with pytest.raises(PluginError) as excinfo:
+            asyncio.run(call())
+        assert excinfo.value.code == "INVALID_INPUT"
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(tasks.sql_delete("", resource_id="demo-sales", table="dbo.demo_sales"))
+    assert excinfo.value.code == "INVALID_INPUT"
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(tasks.sql_healthcheck("", resource_id="demo-sales"))
+    assert excinfo.value.code == "INVALID_INPUT"
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(tasks.sql_healthcheck("req-1", resource_id="BAD"))
+    assert excinfo.value.code == "INVALID_INPUT"
+
+    class _DeniedSql(_Sql):
+        async def mutate(self, **kwargs: Any) -> dict[str, Any]:
+            raise PluginError("E_SQL_POLICY", "SQL update is disabled")
+
+        async def healthcheck(self, resource_id: str) -> dict[str, Any]:
+            raise PluginError("E_AUTHORIZATION", "Resource is not authorized")
+
+    monkeypatch.setattr(tasks, "get_runtime", lambda: _Runtime(_DeniedSql()))
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(
+            tasks.sql_update(
+                "req-1",
+                resource_id="demo-sales",
+                table="dbo.demo_sales",
+                key={"sale_id": 1},
+                values={"territory": "north"},
+            )
+        )
+    assert excinfo.value.code == "E_SQL_POLICY"
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(tasks.sql_healthcheck("req-1", resource_id="demo-sales"))
+    assert excinfo.value.code == "E_AUTHORIZATION"

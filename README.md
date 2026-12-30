@@ -73,3 +73,26 @@ plugin imports no private worker modules and never reads worker state directly.
 uv sync --extra dev
 uv run pytest
 ```
+
+### `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete`
+
+These mutation task types use the policy-aware `runtime.sql.mutate` service.
+Each request carries the shared labels plus `resource_id`, an allowlisted
+`schema.name` `table`, a non-empty `key` object, optional `limits`
+(`timeout_seconds`), and `values` for update/upsert (forbidden for delete).
+`key` and `values` are column-to-scalar objects with validated identifiers;
+all values are bound parameters.
+
+Output: `request_id`, `correlation_id`, `resource_id`, `operation`
+(`update`/`upsert`/`delete`), `table`, `affected_rows`, `duration_ms`.
+
+Mutation permissions fail closed before any connector is opened:
+`allow_updates`, `allow_upserts` and `allow_deletes` must be enabled in the SQL
+policy and the target table must be in `allowed_tables`. Upsert builds a
+parameterized T-SQL `MERGE`.
+
+### `comex.sql.healthcheck`
+
+Input: `request_id`, `resource_id`. Output: `request_id`, `resource_id`,
+`sql_ok`, `latency_ms`. The worker runs its fixed read-only connectivity probe
+against the authorized resource.
