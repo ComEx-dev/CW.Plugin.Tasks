@@ -207,6 +207,20 @@ def test_manifest_declares_healthcheck_and_sql_query() -> None:
     assert "affected_rows: int" in manifest["outputs"]
     assert "sql_ok: bool" in manifest["outputs"]
     assert "rows: list[list]" in manifest["outputs"]
+    schemas = manifest["task_schemas"]
+    assert list(schemas) == manifest["task_types"]
+    assert all(set(entry) == {"input_keys", "output_keys"} for entry in schemas.values())
+    assert schemas["comex.sql.healthcheck"]["input_keys"] == ["request_id", "resource_id"]
+    assert schemas["comex.sql.healthcheck"]["output_keys"] == [
+        "request_id", "resource_id", "sql_ok", "latency_ms",
+    ]
+    assert schemas["comex.worker.healthcheck"]["output_keys"] == [
+        "request_id", *HEALTH_FACTS,
+    ]
+    assert schemas["comex.sql.query"]["input_keys"] == [
+        "request_id", "correlation_id", "idempotency_key", "requester", "resource_id",
+        "template_id", "template_version", "parameters", "sql", "output_format", "limits",
+    ]
 
 
 def test_healthcheck_reports_worker_health_facts(monkeypatch: Any) -> None:
