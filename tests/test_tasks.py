@@ -201,12 +201,7 @@ def test_manifest_declares_healthcheck_and_sql_query() -> None:
         "comex.sql.healthcheck",
     ]
     assert manifest["entry_point"] == "tasks.py"
-    assert "resource_id: str" in manifest["inputs"]
-    assert "destination_id: str | None" in manifest["inputs"]
-    assert "artifact_id: str" in manifest["outputs"]
-    assert "affected_rows: int" in manifest["outputs"]
-    assert "sql_ok: bool" in manifest["outputs"]
-    assert "rows: list[list]" in manifest["outputs"]
+    assert "inputs" not in manifest and "outputs" not in manifest
     schemas = manifest["task_schemas"]
     assert list(schemas) == manifest["task_types"]
     assert all(set(entry) == {"input_keys", "output_keys"} for entry in schemas.values())
