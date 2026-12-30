@@ -2,26 +2,39 @@
   "id": "cw.plugin.tasks",
   "repo": "ComEx-dev/CW.Plugin.Tasks",
   "task_types": [
-    "comex.worker.healthcheck"
+    "comex.worker.healthcheck",
+    "comex.sql.query"
   ],
   "entry_point": "tasks.py",
   "version": "0.1.0",
   "inputs": [
-    "request_id: str"
+    "request_id: str",
+    "correlation_id: str | None",
+    "idempotency_key: str | None",
+    "requester: str | None",
+    "resource_id: str",
+    "template_id: str | None",
+    "template_version: int | None",
+    "parameters: dict",
+    "sql: str | None",
+    "output_format: str",
+    "limits: dict"
   ],
   "outputs": [
     "request_id: str",
-    "worker_id: str",
-    "host_id: str",
-    "version: str",
-    "status: str",
-    "task_types: list[str]",
-    "concurrency: int",
-    "resources: list[str]",
-    "conductor_connected: bool"
+    "correlation_id: str | None",
+    "resource_id: str",
+    "mode: str",
+    "template_id: str | None",
+    "template_version: int | None",
+    "procedure: str | None",
+    "columns: list[dict]",
+    "rows: list[list]",
+    "row_count: int",
+    "duration_ms: float"
   ],
   "dependencies": [
     "conductor-python==2.1.0",
-    "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ff078748f7d478fc2371a2ff331d538fe962bc11"
+    "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ea7aa6e97a0edacfccd3b58fd35e047a6139ba80"
   ]
 }
