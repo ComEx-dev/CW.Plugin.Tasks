@@ -96,3 +96,26 @@ parameterized T-SQL `MERGE`.
 Input: `request_id`, `resource_id`. Output: `request_id`, `resource_id`,
 `sql_ok`, `latency_ms`. The worker runs its fixed read-only connectivity probe
 against the authorized resource.
+
+### `comex.data.transform`
+
+Preserves the `comex.data.transform` request contract: shared request labels,
+`artifact_id`, `operations`, optional `output_format`, `compression`,
+`destination_id`, `expires_in_seconds` and `limits`. The worker reads a locally
+stored artifact, applies bounded streaming `select`/`rename`/`filter`/`limit`
+operations and writes a new artifact with the source artifact's resource scope,
+destination authorization, format/compression validation, limits, deterministic
+artifact ID and cleanup-on-failure.
+
+Output: the stored artifact manifest with `mode` and `operation` `transform`,
+`source_artifacts` and `transform_operations`.
+
+### `comex.data.export`
+
+Preserves the `comex.data.export` request contract: shared request labels,
+`artifact_id`, `destination_id`, optional `output_format`, `compression`,
+`expires_in_seconds` and `limits`. It re-encodes the locally stored artifact to
+an approved destination through `runtime.artifacts.export`.
+
+Output: the stored artifact manifest with `mode` and `operation` `export`,
+`source_artifacts` and empty `transform_operations`.

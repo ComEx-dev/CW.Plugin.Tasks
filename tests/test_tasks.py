@@ -24,6 +24,8 @@ HEALTH_FACTS = {
         "comex.sql.update",
         "comex.sql.upsert",
         "comex.sql.delete",
+        "comex.data.transform",
+        "comex.data.export",
         "comex.sql.healthcheck",
     ],
     "concurrency": 1,
@@ -67,6 +69,22 @@ MANIFEST = {
     "transform_operations": [],
 }
 
+TRANSFORM_MANIFEST = {
+    **MANIFEST,
+    "mode": "transform",
+    "operation": "transform",
+    "source_artifacts": ["art_source"],
+    "transform_operations": ["select", "limit"],
+}
+
+EXPORT_MANIFEST = {
+    **MANIFEST,
+    "mode": "export",
+    "operation": "export",
+    "source_artifacts": ["art_source"],
+    "transform_operations": [],
+}
+
 
 class _Health:
     def facts(self) -> dict[str, Any]:
@@ -81,6 +99,21 @@ class _Result:
 class _Context:
     correlation_id: str | None = "corr-context"
     idempotency_key: str = "idem-context"
+
+class _Artifacts:
+    def __init__(self) -> None:
+        self.transform_calls: list[dict[str, Any]] = []
+        self.export_calls: list[dict[str, Any]] = []
+        self.transform_result = dict(TRANSFORM_MANIFEST)
+        self.export_result = dict(EXPORT_MANIFEST)
+
+    async def transform(self, **kwargs: Any) -> dict[str, Any]:
+        self.transform_calls.append(kwargs)
+        return dict(self.transform_result)
+
+    async def export(self, **kwargs: Any) -> dict[str, Any]:
+        self.export_calls.append(kwargs)
+        return dict(self.export_result)
 
 
 class _Sql:
@@ -140,11 +173,14 @@ class _Sql:
 
 
 class _Runtime:
-    def __init__(self, sql: _Sql | None = None) -> None:
+    def __init__(
+        self, sql: _Sql | None = None, artifacts: _Artifacts | None = None
+    ) -> None:
         self.health = _Health()
         self.result = _Result()
         self.context = _Context()
         self.sql = sql or _Sql()
+        self.artifacts = artifacts or _Artifacts()
 
 
 def test_manifest_declares_healthcheck_and_sql_query() -> None:
@@ -160,6 +196,8 @@ def test_manifest_declares_healthcheck_and_sql_query() -> None:
         "comex.sql.update",
         "comex.sql.upsert",
         "comex.sql.delete",
+        "comex.data.transform",
+        "comex.data.export",
         "comex.sql.healthcheck",
     ]
     assert manifest["entry_point"] == "tasks.py"
@@ -570,4 +608,103 @@ def test_mutation_and_healthcheck_validation_and_error_propagation(
     assert excinfo.value.code == "E_SQL_POLICY"
     with pytest.raises(PluginError) as excinfo:
         asyncio.run(tasks.sql_healthcheck("req-1", resource_id="demo-sales"))
+    assert excinfo.value.code == "E_AUTHORIZATION"
+
+
+def test_data_transform_and_export_forward_contract(monkeypatch: Any) -> None:
+    runtime = _Runtime()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: runtime)
+    output = asyncio.run(
+        tasks.data_transform(
+            "req-1",
+            correlation_id="corr-1",
+            idempotency_key="idem-1",
+            requester="ops/dl",
+            artifact_id="art_source",
+            operations=[{"op": "limit", "count": 2}],
+            output_format="jsonl",
+            compression="gzip",
+            destination_id="local-artifacts",
+            expires_in_seconds=3600,
+            limits={"max_rows": 10},
+        )
+    )
+    assert runtime.artifacts.transform_calls == [
+        {
+            "task_type": "comex.data.transform",
+            "idempotency_key": "idem-context",
+            "request_id": "req-1",
+            "artifact_id": "art_source",
+            "operations": [{"op": "limit", "count": 2}],
+            "output_format": "jsonl",
+            "compression": "gzip",
+            "destination_id": "local-artifacts",
+            "expires_in_seconds": 3600,
+            "limits": {"max_rows": 10},
+        }
+    ]
+    assert output == TRANSFORM_MANIFEST
+    exported = asyncio.run(
+        tasks.data_export(
+            "req-2",
+            artifact_id="art_source",
+            destination_id="local-artifacts",
+            output_format="csv",
+        )
+    )
+    assert runtime.artifacts.export_calls == [
+        {
+            "task_type": "comex.data.export",
+            "idempotency_key": "idem-context",
+            "request_id": "req-2",
+            "artifact_id": "art_source",
+            "destination_id": "local-artifacts",
+            "output_format": "csv",
+            "compression": None,
+            "expires_in_seconds": None,
+            "limits": None,
+        }
+    ]
+    assert exported == EXPORT_MANIFEST
+
+
+def test_data_transform_and_export_validate_required_fields(monkeypatch: Any) -> None:
+    runtime = _Runtime()
+    monkeypatch.setattr(tasks, "get_runtime", lambda: runtime)
+    cases = [
+        lambda: tasks.data_transform("", artifact_id="art_source", operations=[]),
+        lambda: tasks.data_transform("bad id", artifact_id="art_source", operations=[]),
+        lambda: tasks.data_transform("req-1", artifact_id="", operations=[]),
+        lambda: tasks.data_export("", artifact_id="art_source", destination_id="local-artifacts"),
+        lambda: tasks.data_export("req-1", artifact_id="", destination_id="local-artifacts"),
+        lambda: tasks.data_export("req-1", artifact_id="art_source", destination_id=""),
+    ]
+    for call in cases:
+        with pytest.raises(PluginError) as excinfo:
+            asyncio.run(call())
+        assert excinfo.value.code == "INVALID_INPUT"
+
+    class _DeniedArtifacts(_Artifacts):
+        async def transform(self, **kwargs: Any) -> dict[str, Any]:
+            raise PluginError("E_DATA_PROCESSING", "Selected column is missing")
+
+        async def export(self, **kwargs: Any) -> dict[str, Any]:
+            raise PluginError("E_AUTHORIZATION", "Storage destination is not authorized")
+
+    monkeypatch.setattr(
+        tasks, "get_runtime", lambda: _Runtime(artifacts=_DeniedArtifacts())
+    )
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(
+            tasks.data_transform(
+                "req-1",
+                artifact_id="art_source",
+                operations=[{"op": "select", "columns": ["missing"]}],
+            )
+        )
+    assert excinfo.value.code == "E_DATA_PROCESSING"
+    with pytest.raises(PluginError) as excinfo:
+        asyncio.run(
+            tasks.data_export("req-1", artifact_id="art_source", destination_id="local-artifacts")
+        )
     assert excinfo.value.code == "E_AUTHORIZATION"

@@ -276,3 +276,67 @@ async def sql_healthcheck(request_id: str, resource_id: str = "") -> dict:
             "latency_ms": result["latency_ms"],
         }
     )
+
+@worker_task(task_definition_name="comex.data.transform", register_task_def=True)
+async def data_transform(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    artifact_id: str = "",
+    operations: object = None,
+    output_format: str | None = None,
+    compression: str | None = None,
+    destination_id: str | None = None,
+    expires_in_seconds: int | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
+    if not isinstance(artifact_id, str) or not artifact_id:
+        raise PluginError("INVALID_INPUT", "artifact_id is required")
+    runtime = get_runtime()
+    manifest = await runtime.artifacts.transform(
+        task_type="comex.data.transform",
+        idempotency_key=runtime.context.idempotency_key,
+        request_id=request_id,
+        artifact_id=artifact_id,
+        operations=operations,
+        output_format=output_format,
+        compression=compression,
+        destination_id=destination_id,
+        expires_in_seconds=expires_in_seconds,
+        limits=limits,
+    )
+    return runtime.result.report(manifest)
+
+@worker_task(task_definition_name="comex.data.export", register_task_def=True)
+async def data_export(
+    request_id: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
+    requester: str | None = None,
+    artifact_id: str = "",
+    destination_id: str = "",
+    output_format: str | None = None,
+    compression: str | None = None,
+    expires_in_seconds: int | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict:
+    _validate_request_labels(request_id, correlation_id, idempotency_key, requester)
+    if not isinstance(artifact_id, str) or not artifact_id:
+        raise PluginError("INVALID_INPUT", "artifact_id is required")
+    if not isinstance(destination_id, str) or not destination_id:
+        raise PluginError("INVALID_INPUT", "destination_id is required")
+    runtime = get_runtime()
+    manifest = await runtime.artifacts.export(
+        task_type="comex.data.export",
+        idempotency_key=runtime.context.idempotency_key,
+        request_id=request_id,
+        artifact_id=artifact_id,
+        destination_id=destination_id,
+        output_format=output_format,
+        compression=compression,
+        expires_in_seconds=expires_in_seconds,
+        limits=limits,
+    )
+    return runtime.result.report(manifest)
