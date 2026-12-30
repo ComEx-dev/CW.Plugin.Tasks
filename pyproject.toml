@@ -1,0 +1,14 @@
+[project]
+name = "cw-plugin-tasks"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "conductor-python==2.1.0",
+  "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ff078748f7d478fc2371a2ff331d538fe962bc11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3,<9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

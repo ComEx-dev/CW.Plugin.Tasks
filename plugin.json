@@ -1,0 +1,27 @@
+{
+  "id": "cw.plugin.tasks",
+  "repo": "ComEx-dev/CW.Plugin.Tasks",
+  "task_types": [
+    "comex.worker.healthcheck"
+  ],
+  "entry_point": "tasks.py",
+  "version": "0.1.0",
+  "inputs": [
+    "request_id: str"
+  ],
+  "outputs": [
+    "request_id: str",
+    "worker_id: str",
+    "host_id: str",
+    "version: str",
+    "status: str",
+    "task_types: list[str]",
+    "concurrency: int",
+    "resources: list[str]",
+    "conductor_connected: bool"
+  ],
+  "dependencies": [
+    "conductor-python==2.1.0",
+    "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@ff078748f7d478fc2371a2ff331d538fe962bc11"
+  ]
+}
